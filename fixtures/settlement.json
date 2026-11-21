@@ -1,0 +1,14 @@
+{
+  "events": [
+    {"id":"evt-charge","payout":"po-fern","kind":"charge","state":"posted","cents":10000},
+    {"id":"evt-refund","payout":"po-fern","kind":"refund","state":"posted","cents":-2000},
+    {"id":"evt-fee","payout":"po-fern","kind":"fee","state":"posted","cents":-300},
+    {"id":"evt-pending","payout":"po-fern","kind":"charge","state":"pending","cents":1000},
+    {"id":"evt-separate","payout":"po-reed","kind":"charge","state":"posted","cents":7500}
+  ],
+  "bank": [
+    {"payout":"po-fern","cents":7500},
+    {"payout":"po-willow","cents":7700}
+  ],
+  "redeliver_id": "evt-refund"
+}
