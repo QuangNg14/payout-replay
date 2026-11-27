@@ -119,6 +119,15 @@ func demo(ctx context.Context, w io.Writer) error {
 }
 
 func main() {
+	if len(os.Args) == 2 && os.Args[1] == "bench" {
+		ctx, cancel := context.WithTimeout(context.Background(), 5*time.Minute)
+		defer cancel()
+		if err := benchmark(ctx, os.Stdout); err != nil {
+			fmt.Fprintln(os.Stderr, err)
+			os.Exit(1)
+		}
+		return
+	}
 	if len(os.Args) > 1 {
 		os.Exit(workerMain(os.Args[1:]))
 	}

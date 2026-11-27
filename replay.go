@@ -119,15 +119,22 @@ type Outcome struct {
 	Events      []Event
 }
 
-func exercise(ctx context.Context, db *sql.DB, f Fixture, redeliver func(Event) (Replay, error)) (Outcome, error) {
-	var o Outcome
+func initialize(ctx context.Context, db *sql.DB, f Fixture) error {
 	if _, err := db.ExecContext(ctx, schemaSQL); err != nil {
-		return o, fmt.Errorf("initialize empty ledger: %w", err)
+		return fmt.Errorf("initialize empty ledger: %w", err)
 	}
 	for _, b := range f.Bank {
 		if _, err := db.ExecContext(ctx, `INSERT INTO bank_settlements(payout,cents) VALUES ($1,$2)`, b.Payout, b.Cents); err != nil {
-			return o, err
+			return err
 		}
+	}
+	return nil
+}
+
+func exercise(ctx context.Context, db *sql.DB, f Fixture, redeliver func(Event) (Replay, error)) (Outcome, error) {
+	var o Outcome
+	if err := initialize(ctx, db, f); err != nil {
+		return o, err
 	}
 	var err error
 	for _, e := range f.Events {
@@ -140,6 +147,11 @@ func exercise(ctx context.Context, db *sql.DB, f Fixture, redeliver func(Event) 
 			return o, err
 		}
 	}
+	return snapshot(ctx, db, o)
+}
+
+func snapshot(ctx context.Context, db *sql.DB, o Outcome) (Outcome, error) {
+	var err error
 	o.Settlements, err = report(ctx, db)
 	if err != nil {
 		return o, err

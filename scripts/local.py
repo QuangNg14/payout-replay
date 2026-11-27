@@ -50,7 +50,9 @@ def run(mode: str) -> None:
                          f"port = {port}\ncluster_name = 'payout_replay_demo'\n")
         subprocess.run([ctl, "-D", str(data), "-l", str(log), "-w", "-t", "25", "start"],
                        env=env, check=True)
-        cmd = ["go", "run", "."] if mode == "demo" else ["go", "test", "-tags=integration", "-count=1", "-v", "./..."]
+        cmd = ["go", "test", "-tags=integration", "-count=1", "-v", "./..."] if mode == "test" else ["go", "run", "."]
+        if mode == "bench":
+            cmd.append("bench")
         subprocess.run(cmd, cwd=Path(__file__).resolve().parents[1],
                        env={**env, "PAYOUT_PORT": str(port), "PGPASSWORD": password}, check=True)
     finally:
@@ -64,7 +66,7 @@ def run(mode: str) -> None:
 
 if __name__ == "__main__":
     parser = argparse.ArgumentParser(description=__doc__)
-    parser.add_argument("mode", choices=("demo", "test"))
+    parser.add_argument("mode", choices=("demo", "test", "bench"))
     try:
         run(parser.parse_args().mode)
     except (subprocess.CalledProcessError, OSError) as exc:
