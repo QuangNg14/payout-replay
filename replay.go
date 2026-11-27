@@ -30,8 +30,14 @@ func loadFixture() (Fixture, error) {
 type Replay struct {
 	LostAcks         int
 	Duplicates       int
+	RetryInserts     int
 	BeforeRetryRows  int
 	BeforeRetryCents int64
+}
+
+func (r *Replay) observe(ctx context.Context, db *sql.DB, event Event) error {
+	return db.QueryRowContext(ctx, `SELECT count(*), COALESCE(sum(cents),0)
+		FROM ledger_events WHERE id=$1 AND state='posted'`, event.ID).Scan(&r.BeforeRetryRows, &r.BeforeRetryCents)
 }
 
 // Both modes send the same three deliveries. Only scheduling changes.
@@ -90,9 +96,7 @@ func replay(ctx context.Context, db *sql.DB, event Event, parallel bool) (Replay
 			}
 		}
 	}
-	err := db.QueryRowContext(ctx, `SELECT count(*), COALESCE(sum(cents),0)
-		FROM ledger_events WHERE id=$1 AND state='posted'`, event.ID).Scan(&r.BeforeRetryRows, &r.BeforeRetryCents)
-	if err != nil {
+	if err := r.observe(ctx, db, event); err != nil {
 		return r, err
 	}
 	if r.LostAcks != 1 || r.Duplicates != 1 || r.BeforeRetryRows != 1 || r.BeforeRetryCents != event.Cents {
@@ -115,7 +119,7 @@ type Outcome struct {
 	Events      []Event
 }
 
-func exercise(ctx context.Context, db *sql.DB, f Fixture, parallel bool) (Outcome, error) {
+func exercise(ctx context.Context, db *sql.DB, f Fixture, redeliver func(Event) (Replay, error)) (Outcome, error) {
 	var o Outcome
 	if _, err := db.ExecContext(ctx, schemaSQL); err != nil {
 		return o, fmt.Errorf("initialize empty ledger: %w", err)
@@ -128,7 +132,7 @@ func exercise(ctx context.Context, db *sql.DB, f Fixture, parallel bool) (Outcom
 	var err error
 	for _, e := range f.Events {
 		if e.ID == f.RedeliverID {
-			o.Replay, err = replay(ctx, db, e, parallel)
+			o.Replay, err = redeliver(e)
 		} else {
 			_, err = deliver(ctx, db, e, false)
 		}

@@ -29,4 +29,15 @@ Each invocation creates a fresh password-protected cluster in the OS temp direct
 2. The winning transaction commits with synchronous commit and fsync enabled, then its caller receives a simulated lost acknowledgement. An independent read sees one committed refund of -2,000 cents before another delivery retries it. The duplicate and the retry add no new effect.
 3. A separate scenario sends the same deliveries serially. The CLI compares the full ordered event rows, payout rows and replay counters, not just the $77 total. A difference exits with an error.
 
-**Scope:** Synthetic USD amounts in integer cents, one bank row per payout, immutable event IDs, and a local acknowledgement fault. This demonstrates idempotent database effects, not exactly-once transport, bank connectivity, crash recovery after a power failure, or production throughput.
+## What survives a worker restart?
+
+The same demo and integration suite also run two fresh databases. In each, a separate Go process inserts the synthetic refund and exits abruptly without acknowledging it. PostgreSQL stays up. The parent reads the refund from a separate connection **before** launching a fresh worker, which delivers the same refund ID twice. For comparison, the serial lost-ack fixture also delivers the refund three times overall.
+
+| First worker exits | Refund visible before restart | First restarted delivery | Second restarted delivery | Duplicate deliveries ignored |
+| --- | ---: | --- | --- | ---: |
+| After the insert, immediately before `COMMIT` | 0 rows / $0.00 | Inserts the refund | Duplicate | 1 |
+| After `COMMIT` returns, before acknowledgement | 1 row / -$20.00 | Duplicate | Duplicate | 2 |
+
+Both exits produce no acknowledgement, but only the second loses an acknowledgement for a **committed** posting. The counters are observations for this run, not durable delivery receipts. The CLI compares all five final event rows and three reconciliation rows against the serial baseline: one -$20 refund, $77 posted against $75 bank, and $10 pending excluded.
+
+**Scope:** This tests worker-process loss on synthetic data with PostgreSQL running, fsync on and synchronous commits. It does not simulate a database or machine crash, power loss, disabled fsync, a real payment network, or exactly-once transport.

@@ -28,6 +28,20 @@ var errChangedEvent = errors.New("event ID reused with different content")
 // The receipt is the ledger entry: there is no second balance write to double-apply.
 func receive(ctx context.Context, tx *sql.Tx, e Event, loseAck bool) (bool, error) {
 	defer tx.Rollback()
+	inserted, err := post(ctx, tx, e)
+	if err != nil {
+		return false, err
+	}
+	if err = tx.Commit(); err != nil {
+		return false, fmt.Errorf("commit event %q: %w", e.ID, err)
+	}
+	if inserted && loseAck {
+		return false, errLostAck
+	}
+	return inserted, nil
+}
+
+func post(ctx context.Context, tx *sql.Tx, e Event) (bool, error) {
 	r, err := tx.ExecContext(ctx, `INSERT INTO ledger_events(id,payout,kind,state,cents)
 		VALUES ($1,$2,$3,$4,$5) ON CONFLICT (id) DO NOTHING`, e.ID, e.Payout, e.Kind, e.State, e.Cents)
 	if err != nil {
@@ -48,12 +62,6 @@ func receive(ctx context.Context, tx *sql.Tx, e Event, loseAck bool) (bool, erro
 		if !same {
 			return false, fmt.Errorf("%w: %s", errChangedEvent, e.ID)
 		}
-	}
-	if err = tx.Commit(); err != nil {
-		return false, fmt.Errorf("commit event %q: %w", e.ID, err)
-	}
-	if n == 1 && loseAck {
-		return false, errLostAck
 	}
 	return n == 1, nil
 }

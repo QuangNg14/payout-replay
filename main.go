@@ -15,14 +15,18 @@ import (
 	"github.com/lib/pq"
 )
 
-// Each scenario owns a new database inside the disposable cluster.
-func openScenario(ctx context.Context, name string) (*sql.DB, error) {
+func connectLocal(name string) (*sql.DB, error) {
 	port, err := strconv.ParseUint(os.Getenv("PAYOUT_PORT"), 10, 16)
 	if err != nil || port == 0 {
 		return nil, fmt.Errorf("run with scripts/local.py to start a disposable PostgreSQL cluster")
 	}
 	dsn := fmt.Sprintf("host=127.0.0.1 port=%d sslmode=disable user=replay_demo connect_timeout=3 ", port)
-	admin, err := sql.Open("postgres", dsn+"dbname=postgres")
+	return sql.Open("postgres", dsn+"dbname="+name)
+}
+
+// Each scenario owns a new database inside the disposable cluster.
+func openScenario(ctx context.Context, name string) (*sql.DB, error) {
+	admin, err := connectLocal("postgres")
 	if err != nil {
 		return nil, err
 	}
@@ -40,7 +44,7 @@ func openScenario(ctx context.Context, name string) (*sql.DB, error) {
 	if _, err := admin.ExecContext(ctx, "CREATE DATABASE "+pq.QuoteIdentifier(dbName)); err != nil {
 		return nil, fmt.Errorf("create fresh scenario database: %w", err)
 	}
-	return sql.Open("postgres", dsn+"dbname="+dbName)
+	return connectLocal(dbName)
 }
 
 func cents(n *int64) string {
@@ -66,7 +70,7 @@ func runScenario(ctx context.Context, f Fixture, parallel bool) (Outcome, error)
 		return Outcome{}, err
 	}
 	defer db.Close()
-	return exercise(ctx, db, f, parallel)
+	return exercise(ctx, db, f, func(e Event) (Replay, error) { return replay(ctx, db, e, parallel) })
 }
 
 func demo(ctx context.Context, w io.Writer) error {
@@ -98,11 +102,27 @@ func demo(ctx context.Context, w io.Writer) error {
 	fmt.Fprintf(w, "\n%s: %d lost acknowledgement; before retry: %d refund row (%s); %d duplicate deliveries ignored in total.\n",
 		f.RedeliverID, r.LostAcks, r.BeforeRetryRows, cents(&r.BeforeRetryCents), r.Duplicates)
 	fmt.Fprintf(w, "Serial = two workers: %d event rows and %d payout rows agree.\n", len(workers.Events), len(workers.Settlements))
+	for _, boundary := range []string{beforeCommit, afterCommit} {
+		recovered, err := crashScenario(ctx, f, boundary)
+		if err != nil {
+			return fmt.Errorf("%s: %w", boundary, err)
+		}
+		r := recovered.Replay
+		if !reflect.DeepEqual(serial.Events, recovered.Events) || !reflect.DeepEqual(serial.Settlements, recovered.Settlements) ||
+			r.RetryInserts+r.Duplicates != serial.Replay.Duplicates || (boundary == afterCommit && r != serial.Replay) {
+			return fmt.Errorf("%s: recovery differs from serial baseline: %+v", boundary, r)
+		}
+		fmt.Fprintf(w, "%s: before restart %d refund row(s) (%s); restarted worker: %d insert(s), %d duplicate(s); final ledger and settlements match serial.\n",
+			boundary, r.BeforeRetryRows, cents(&r.BeforeRetryCents), r.RetryInserts, r.Duplicates)
+	}
 	return nil
 }
 
 func main() {
-	ctx, cancel := context.WithTimeout(context.Background(), 45*time.Second)
+	if len(os.Args) > 1 {
+		os.Exit(workerMain(os.Args[1:]))
+	}
+	ctx, cancel := context.WithTimeout(context.Background(), 2*time.Minute)
 	defer cancel()
 	if err := demo(ctx, os.Stdout); err != nil {
 		fmt.Fprintln(os.Stderr, err)
