@@ -45,20 +45,20 @@ Both exits produce no acknowledgement, but only the second loses an acknowledgem
 
 ## Local load benchmark
 
-`bench` replays 200 namespaced copies of the settlement fixture. Each worker count gets a fresh database and the same 1,200 attempts: 1,000 distinct events plus 200 identical refund redeliveries. Each worker takes every Nth attempt and waits for its own commit before issuing another. This is a closed-loop load, not an external arrival-rate or saturation test. All worker connections are open before timing. Latency is elapsed time per **delivery attempt**, including duplicates, from `BEGIN` through successful `COMMIT`; p50/p95 are nearest-rank percentiles. Throughput divides all attempts by wall time and excludes setup and reconciliation.
+`bench` runs five trials per worker count, each in a fresh database on the same disposable PostgreSQL cluster. Each trial replays 3,000 namespaced copies of the fixture: 18,000 delivery attempts, including 3,000 identical refund redeliveries. Each worker takes every Nth attempt and waits for its own commit before issuing another. This is a closed-loop load, not an external arrival-rate or saturation test. All worker connections are open before timing. Latency is elapsed time per **delivery attempt**, including duplicates, from `BEGIN` through successful `COMMIT`; p50/p95 are nearest-rank percentiles within each trial. Throughput divides all attempts by wall time and excludes setup and reconciliation.
 
-One ascending sweep on Windows x64, Intel Core Ultra 7 165H, Go 1.27.4, local PostgreSQL 16.16, fsync and synchronous commits on:
+The first round runs 1, 2, 4, then 8 workers; each subsequent round rotates the starting position. Across 20 trials (360,000 attempts), measured load windows lasted 7.118 to 180.710 seconds. Windows x64, Intel Core Ultra 7 165H, Go 1.27.4, local PostgreSQL 16.16, fsync and synchronous commits on. Each cell gives the **median [minimum, maximum] of five trial measurements**; latency samples are not pooled.
 
-| Workers | Attempts/s | p50 ms | p95 ms | Duplicates suppressed | Time in posting SQL |
-|---:|---:|---:|---:|---:|---:|
-| 1 | 233.4 | 3.059 | 10.320 | 200 | 52.6% |
-| 2 | 557.1 | 2.255 | 7.058 | 200 | 52.7% |
-| 4 | 374.7 | 3.262 | 30.951 | 200 | 52.9% |
-| 8 | 1,999.9 | 2.989 | 7.880 | 200 | 48.5% |
+| Workers | Attempts/s | p50 ms | p95 ms | Time in posting SQL (%) |
+|---:|---:|---:|---:|---:|
+| 1 | 125.3 [99.6, 207.5] | 3.441 [2.848, 5.733] | 27.365 [14.259, 30.898] | 49.8 [48.6, 51.9] |
+| 2 | 398.0 [187.6, 489.9] | 3.007 [2.651, 4.189] | 14.627 [9.742, 30.958] | 49.5 [44.2, 51.6] |
+| 4 | 633.7 [560.2, 1,080.6] | 3.265 [2.517, 3.812] | 15.884 [9.858, 22.121] | 46.3 [37.3, 51.5] |
+| 8 | 1,627.0 [742.1, 2,528.8] | 2.883 [2.354, 4.601] | 10.683 [5.385, 42.345] | 43.2 [37.5, 47.3] |
 
-At every level the CLI compares the full sorted ledger against the generated events and all reconciliation rows against serial. Each matched payout stays at $77 vs $75, or **+$400 total across the 200 matched payouts**. The ledger-only and bank-only payouts remain separate.
+All 20 trials suppressed exactly 3,000 duplicates. The CLI compares all 15,000 sorted ledger events against the generated inputs and all 9,000 reconciliation rows against the first serial trial. Each matched payout stays at $77 vs $75, or **+$6,000 total across 3,000 matched payouts**. The ledger-only and bank-only payouts remain separate.
 
-The largest measured latency component was the posting call (insert plus payload comparison on duplicates), not commit. At eight workers the aggregate elapsed-time shares were 16.7% begin, 48.5% post, and 34.8% commit. These client-side timers include server waits and round trips; they do **not** isolate index lock waits, storage latency, or CPU. Four workers had the worst tail in this sweep. This evidence does not justify removing the duplicate-content check, weakening durability, or claiming a universally optimal worker count. This is a workstation experiment, not a live service or an SLO.
+Median throughput increased at every level; median p95 did not. Four workers had a higher median p95 than two, and their ranges overlapped. Eight workers had both the lowest median p95 and the worst individual p95 (42.345 ms). Posting SQL was the largest measured phase in 17 of 20 trials; commit was largest in the other three. These client-side timers include server waits and round trips; they do **not** isolate index lock waits, storage latency, or CPU. This is a workstation experiment, not a live service, an SLO, or grounds for weakening durability or the duplicate-content check.
 
 ## Operator checks and safe replay
 
@@ -68,6 +68,6 @@ These are read-only diagnostics against the scenario database, not automatic cor
 |---|---|---|
 | Non-zero variance or unmatched payout | Run [`reconcile.sql`](reconcile.sql). Compare the posted, bank, and excluded pending columns **by payout ID**. | Check the original bank row and events. Replaying a correct ledger cannot repair a bank discrepancy. |
 | Pending entry persists beyond the source's settlement deadline | `SELECT id, payout, cents FROM ledger_events WHERE state = 'pending' ORDER BY payout, id;` Compare IDs with the previous reading and the source's timestamps. | The fixture has no event-age column or pending-to-posted transition. A single query cannot establish age. Escalate a genuinely overdue source event; do not edit the existing ID. |
-| Duplicate rate spikes | The benchmark reports suppressed attempts (`200 / 1200` here). For sender attempt logs imported to an analyst table `attempts(event_id)`, use `SELECT count(*) AS attempts, count(*) - count(DISTINCT event_id) AS repeated_ids FROM attempts;` | Compare retries with successful duplicate acknowledgements. Repeated IDs alone cannot prove suppression; a changed payload must fail. The deduplicated ledger cannot reconstruct delivery counts. |
+| Duplicate rate spikes | The benchmark reports suppressed attempts (`3,000 / 18,000` per trial here). For sender attempt logs imported to an analyst table `attempts(event_id)`, use `SELECT count(*) AS attempts, count(*) - count(DISTINCT event_id) AS repeated_ids FROM attempts;` | Compare retries with successful duplicate acknowledgements. Repeated IDs alone cannot prove suppression; a changed payload must fail. The deduplicated ledger cannot reconstruct delivery counts. |
 
 Before retrying, read the stored receipt with `SELECT * FROM ledger_events WHERE id = 'evt-refund';` (use the actual namespaced ID for `bench`). Redeliver only the original ID, payout, signed cents, kind and state through the existing transaction path. A missing receipt may insert; an identical receipt must not post twice; stop on a content mismatch. Never delete a receipt, invent a new ID, or net unrelated payouts to clear the signal. Re-run reconciliation and verify the refund row count and variance. `local.py demo` exercises these steps safely on fresh synthetic data.
