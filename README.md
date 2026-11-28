@@ -60,9 +60,9 @@ All 20 trials suppressed exactly 3,000 duplicates. The CLI compares all 15,000 s
 
 Median throughput increased at every level; median p95 did not. Four workers had a higher median p95 than two, and their ranges overlapped. Eight workers had both the lowest median p95 and the worst individual p95 (42.345 ms). Posting SQL was the largest measured phase in 17 of 20 trials; commit was largest in the other three. These client-side timers include server waits and round trips; they do **not** isolate index lock waits, storage latency, or CPU. This is a workstation experiment, not a live service, an SLO, or grounds for weakening durability or the duplicate-content check.
 
-## Operator checks and safe replay
+## Example operator checks and replay procedure
 
-These are read-only diagnostics against the scenario database, not automatic corrections. `local.py` deletes its private cluster on exit. Use `bench` to reproduce the measurements without keeping a database running.
+The queries below illustrate how an operator could investigate these signals. The CLI runs a fixed synthetic fixture in a disposable PostgreSQL cluster; it does not offer a SQL prompt or accept an event ID for replay. `local.py` removes the cluster on exit.
 
 | Signal | Diagnose | Action |
 |---|---|---|
@@ -70,4 +70,4 @@ These are read-only diagnostics against the scenario database, not automatic cor
 | Pending entry persists beyond the source's settlement deadline | `SELECT id, payout, cents FROM ledger_events WHERE state = 'pending' ORDER BY payout, id;` Compare IDs with the previous reading and the source's timestamps. | The fixture has no event-age column or pending-to-posted transition. A single query cannot establish age. Escalate a genuinely overdue source event; do not edit the existing ID. |
 | Duplicate rate spikes | The benchmark reports suppressed attempts (`3,000 / 18,000` per trial here). For sender attempt logs imported to an analyst table `attempts(event_id)`, use `SELECT count(*) AS attempts, count(*) - count(DISTINCT event_id) AS repeated_ids FROM attempts;` | Compare retries with successful duplicate acknowledgements. Repeated IDs alone cannot prove suppression; a changed payload must fail. The deduplicated ledger cannot reconstruct delivery counts. |
 
-Before retrying, read the stored receipt with `SELECT * FROM ledger_events WHERE id = 'evt-refund';` (use the actual namespaced ID for `bench`). Redeliver only the original ID, payout, signed cents, kind and state through the existing transaction path. A missing receipt may insert; an identical receipt must not post twice; stop on a content mismatch. Never delete a receipt, invent a new ID, or net unrelated payouts to clear the signal. Re-run reconciliation and verify the refund row count and variance. `local.py demo` exercises these steps safely on fresh synthetic data.
+**Example replay procedure:** For the fixture refund, the receipt lookup would be `SELECT * FROM ledger_events WHERE id = 'evt-refund';`. A system with an operator replay tool would redeliver the original ID, payout, signed cents, kind and state, then verify the refund row count and reconciliation variance. A missing receipt may insert; an identical receipt must not post twice; stop on a content mismatch. Never delete a receipt, invent a new ID, or net unrelated payouts to clear the signal. In this repository, `local.py demo` demonstrates that behavior for the fixture refund only.
