@@ -4,17 +4,17 @@ package main
 
 import (
 	"context"
-	"database/sql"
 	"errors"
 	"os"
 	"reflect"
+	"strings"
 	"testing"
 	"time"
 )
 
 func TestMain(m *testing.M) {
-	if len(os.Args) > 1 && os.Args[1] == "refund-worker" {
-		os.Exit(workerMain(os.Args[1:]))
+	if len(os.Args) > 1 && !strings.HasPrefix(os.Args[1], "-test.") {
+		os.Exit(run(os.Args[1:])) // a test started this binary as the program
 	}
 	os.Exit(m.Run())
 }
@@ -24,19 +24,6 @@ func testContext(t *testing.T) context.Context {
 	ctx, cancel := context.WithTimeout(context.Background(), 30*time.Second)
 	t.Cleanup(cancel)
 	return ctx
-}
-
-func testDB(t *testing.T, ctx context.Context, name string) *sql.DB {
-	t.Helper()
-	db, err := openScenario(ctx, name)
-	if err != nil {
-		t.Fatal(err)
-	}
-	t.Cleanup(func() { db.Close() })
-	if _, err = db.ExecContext(ctx, schemaSQL); err != nil {
-		t.Fatal(err)
-	}
-	return db
 }
 
 func TestPostgresSerialAndConcurrentReplay(t *testing.T) {
@@ -86,9 +73,9 @@ func TestPostgresSerialAndConcurrentReplay(t *testing.T) {
 
 func TestPostgresCommitVisibleAfterLostAcknowledgement(t *testing.T) {
 	ctx := testContext(t)
-	db := testDB(t, ctx, "ack")
+	db := testLedger(t, ctx, "ack")
 	db.SetMaxIdleConns(0) // Each delivery and the independent read use a fresh connection.
-	refund := Event{"id", "payout", "refund", "posted", -2000}
+	refund := Event{"id", "payout", "refund", "posted", -2000, ""}
 	if _, err := deliver(ctx, db, refund, true); !errors.Is(err, errLostAck) {
 		t.Fatalf("expected lost acknowledgement, got %v", err)
 	}
@@ -107,8 +94,8 @@ func TestPostgresCommitVisibleAfterLostAcknowledgement(t *testing.T) {
 
 func TestPostgresRejectsChangedReplayAndInvalidPosting(t *testing.T) {
 	ctx := testContext(t)
-	db := testDB(t, ctx, "conflict")
-	e := Event{"id", "payout", "fee", "posted", 3}
+	db := testLedger(t, ctx, "conflict")
+	e := Event{"id", "payout", "fee", "posted", 3, ""}
 	if _, err := deliver(ctx, db, e, false); err == nil {
 		t.Fatal("positive fee accepted")
 	}
@@ -121,7 +108,7 @@ func TestPostgresRejectsChangedReplayAndInvalidPosting(t *testing.T) {
 	if _, err := deliver(ctx, db, e, false); !errors.Is(err, errChangedEvent) {
 		t.Fatalf("expected conflicting replay, got %v", err)
 	}
-	rows, err := report(ctx, db)
+	rows, err := report(ctx, db, 0)
 	if err != nil || len(rows) != 1 || *rows[0].Expected != -3 {
 		t.Fatalf("original posting not preserved: %+v, %v", rows, err)
 	}

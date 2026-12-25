@@ -10,18 +10,24 @@ import (
 	"strconv"
 	"strings"
 	"text/tabwriter"
-	"time"
 
 	"github.com/lib/pq"
 )
 
-func connectLocal(name string) (*sql.DB, error) {
+func localDSN(name string) (string, error) {
 	port, err := strconv.ParseUint(os.Getenv("PAYOUT_PORT"), 10, 16)
 	if err != nil || port == 0 {
-		return nil, fmt.Errorf("run with scripts/local.py to start a disposable PostgreSQL cluster")
+		return "", fmt.Errorf("run with scripts/local.py to start a disposable PostgreSQL cluster")
 	}
-	dsn := fmt.Sprintf("host=127.0.0.1 port=%d sslmode=disable user=replay_demo connect_timeout=3 ", port)
-	return sql.Open("postgres", dsn+"dbname="+name)
+	return fmt.Sprintf("host=127.0.0.1 port=%d sslmode=disable user=replay_demo connect_timeout=3 dbname=%s", port, name), nil
+}
+
+func connectLocal(name string) (*sql.DB, error) {
+	dsn, err := localDSN(name)
+	if err != nil {
+		return nil, err
+	}
+	return sql.Open("postgres", dsn)
 }
 
 // Each scenario owns a new database inside the disposable cluster.
@@ -60,6 +66,15 @@ func cents(n *int64) string {
 	return sign + "$" + digits[:len(digits)-2] + "." + digits[len(digits)-2:]
 }
 
+func printSettlements(w io.Writer, rows []Settlement) error {
+	out := tabwriter.NewWriter(w, 0, 4, 2, ' ', 0)
+	fmt.Fprintln(out, "PAYOUT\tPOSTED\tBANK\tVARIANCE\tPENDING (excluded)\tSTATUS")
+	for _, s := range rows {
+		fmt.Fprintf(out, "%s\t%s\t%s\t%s\t%s\t%s\n", s.Payout, cents(s.Expected), cents(s.Bank), cents(s.Variance), cents(&s.Pending), s.Status())
+	}
+	return out.Flush()
+}
+
 func runScenario(ctx context.Context, f Fixture, parallel bool) (Outcome, error) {
 	name := "serial"
 	if parallel {
@@ -90,12 +105,7 @@ func demo(ctx context.Context, w io.Writer) error {
 		return fmt.Errorf("serial and two-worker results differ")
 	}
 	fmt.Fprintln(w, "Synthetic USD settlement | variance = posted ledger - bank")
-	out := tabwriter.NewWriter(w, 0, 4, 2, ' ', 0)
-	fmt.Fprintln(out, "PAYOUT\tPOSTED\tBANK\tVARIANCE\tPENDING (excluded)\tSTATUS")
-	for _, s := range workers.Settlements {
-		fmt.Fprintf(out, "%s\t%s\t%s\t%s\t%s\t%s\n", s.Payout, cents(s.Expected), cents(s.Bank), cents(s.Variance), cents(&s.Pending), s.Status())
-	}
-	if err := out.Flush(); err != nil {
+	if err := printSettlements(w, workers.Settlements); err != nil {
 		return err
 	}
 	r := workers.Replay
@@ -119,22 +129,5 @@ func demo(ctx context.Context, w io.Writer) error {
 }
 
 func main() {
-	if len(os.Args) == 2 && os.Args[1] == "bench" {
-		ctx, cancel := context.WithTimeout(context.Background(), 60*time.Minute)
-		defer cancel()
-		if err := benchmark(ctx, os.Stdout); err != nil {
-			fmt.Fprintln(os.Stderr, err)
-			os.Exit(1)
-		}
-		return
-	}
-	if len(os.Args) > 1 {
-		os.Exit(workerMain(os.Args[1:]))
-	}
-	ctx, cancel := context.WithTimeout(context.Background(), 2*time.Minute)
-	defer cancel()
-	if err := demo(ctx, os.Stdout); err != nil {
-		fmt.Fprintln(os.Stderr, err)
-		os.Exit(1)
-	}
+	os.Exit(run(os.Args[1:]))
 }

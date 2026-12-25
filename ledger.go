@@ -6,6 +6,7 @@ import (
 	_ "embed"
 	"errors"
 	"fmt"
+	"time"
 )
 
 //go:embed schema.sql
@@ -20,6 +21,8 @@ type Event struct {
 	Kind   string `json:"kind"`
 	State  string `json:"state"`
 	Cents  int64  `json:"cents"`
+	// Settles is the ID of the pending event that this one replaces, or cancels if its state is void.
+	Settles string `json:"settles,omitempty"`
 }
 
 var errLostAck = errors.New("acknowledgement lost after commit")
@@ -42,8 +45,8 @@ func receive(ctx context.Context, tx *sql.Tx, e Event, loseAck bool) (bool, erro
 }
 
 func post(ctx context.Context, tx *sql.Tx, e Event) (bool, error) {
-	r, err := tx.ExecContext(ctx, `INSERT INTO ledger_events(id,payout,kind,state,cents)
-		VALUES ($1,$2,$3,$4,$5) ON CONFLICT (id) DO NOTHING`, e.ID, e.Payout, e.Kind, e.State, e.Cents)
+	r, err := tx.ExecContext(ctx, `INSERT INTO ledger_events(id,payout,kind,state,cents,settles)
+		VALUES ($1,$2,$3,$4,$5,$6) ON CONFLICT (id) DO NOTHING`, e.ID, e.Payout, e.Kind, e.State, e.Cents, e.Settles)
 	if err != nil {
 		return false, fmt.Errorf("insert event %q: %w", e.ID, err)
 	}
@@ -54,8 +57,8 @@ func post(ctx context.Context, tx *sql.Tx, e Event) (bool, error) {
 	if n == 0 {
 		// At READ COMMITTED this next statement sees the winning transaction.
 		var same bool
-		err = tx.QueryRowContext(ctx, `SELECT (payout,kind,state,cents) = ($2,$3,$4,$5)
-			FROM ledger_events WHERE id = $1`, e.ID, e.Payout, e.Kind, e.State, e.Cents).Scan(&same)
+		err = tx.QueryRowContext(ctx, `SELECT (payout,kind,state,cents,settles) = ($2,$3,$4,$5,$6)
+			FROM ledger_events WHERE id = $1`, e.ID, e.Payout, e.Kind, e.State, e.Cents, e.Settles).Scan(&same)
 		if err != nil {
 			return false, fmt.Errorf("compare event %q: %w", e.ID, err)
 		}
@@ -83,7 +86,8 @@ type Settlement struct {
 	Expected *int64
 	Bank     *int64
 	Variance *int64
-	Pending  int64
+	Pending  int64 // without the events that another has settled
+	Waiting  bool  // for a bank row that is not due yet
 }
 
 func (s Settlement) Status() string {
@@ -92,6 +96,8 @@ func (s Settlement) Status() string {
 		return "pending-only"
 	case s.Expected == nil:
 		return "bank-only"
+	case s.Bank == nil && s.Waiting:
+		return "awaiting-bank"
 	case s.Bank == nil:
 		return "ledger-only"
 	case *s.Variance != 0:
@@ -101,19 +107,34 @@ func (s Settlement) Status() string {
 	}
 }
 
-func report(ctx context.Context, db *sql.DB) ([]Settlement, error) {
-	rows, err := db.QueryContext(ctx, reconcileSQL)
+// unreconciled is false while there is nothing to match: no event is posted, or the bank row is not due yet.
+func (s Settlement) unreconciled() bool {
+	switch s.Status() {
+	case "variance", "ledger-only", "bank-only":
+		return true
+	}
+	return false
+}
+
+// report calls a payout without a bank row ledger-only once bankLag has passed since its last posted event.
+func report(ctx context.Context, db *sql.DB, bankLag time.Duration) ([]Settlement, error) {
+	var result []Settlement
+	err := eachSettlement(ctx, db, bankLag, func(s Settlement) { result = append(result, s) })
+	return result, err
+}
+
+func eachSettlement(ctx context.Context, db *sql.DB, bankLag time.Duration, f func(Settlement)) error {
+	rows, err := db.QueryContext(ctx, reconcileSQL, bankLag.Microseconds())
 	if err != nil {
-		return nil, err
+		return err
 	}
 	defer rows.Close()
-	var result []Settlement
 	for rows.Next() {
 		var s Settlement
-		if err := rows.Scan(&s.Payout, &s.Expected, &s.Bank, &s.Variance, &s.Pending); err != nil {
-			return nil, err
+		if err := rows.Scan(&s.Payout, &s.Expected, &s.Bank, &s.Variance, &s.Pending, &s.Waiting); err != nil {
+			return err
 		}
-		result = append(result, s)
+		f(s)
 	}
-	return result, rows.Err()
+	return rows.Err()
 }

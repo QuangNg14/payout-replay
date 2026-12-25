@@ -24,6 +24,7 @@ func TestStatusDistinguishesUnmatchedFromZero(t *testing.T) {
 	}{
 		{Settlement{Pending: 100}, "pending-only"},
 		{Settlement{Expected: &zero}, "ledger-only"},
+		{Settlement{Expected: &zero, Waiting: true}, "awaiting-bank"},
 		{Settlement{Bank: &zero}, "bank-only"},
 		{Settlement{Expected: &zero, Bank: &zero, Variance: &zero}, "matched"},
 	} {

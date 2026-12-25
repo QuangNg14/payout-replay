@@ -1,0 +1,43 @@
+name: ci
+on:
+  push:
+    branches: [main]
+  pull_request:
+permissions:
+  contents: read
+concurrency:
+  group: ci-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  test:
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+      - uses: actions/setup-go@d8cbb8045d7f43706b9177cceb36c1f91a6644d5 # v7.1.0
+        with: {go-version: stable}
+      - name: Format, vet and lint
+        run: |
+          test -z "$(gofmt -l . | tee /dev/stderr)"
+          go vet -tags=integration ./...
+          go run honnef.co/go/tools/cmd/staticcheck@v0.8.2 -tags=integration ./...
+      - name: Known vulnerabilities
+        run: go run golang.org/x/vuln/cmd/govulncheck@v1.11.0 ./...
+      - name: Unit tests, PostgreSQL integration tests and the crash drill under the race detector
+        run: PG_BIN=$(ls -d /usr/lib/postgresql/*/bin | sort -V | tail -1) python3 scripts/local.py test
+        env: {GOFLAGS: -race}
+
+  containers:
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+      - name: Demo in a container
+        run: docker build -t payout-replay . && docker run --rm --network none payout-replay
+      - name: Alert rules
+        run: docker run --rm --entrypoint promtool -v "$PWD/deploy:/deploy:ro" prom/prometheus:v3.17.0 test rules /deploy/alerts_test.yml
+      - name: Whole stack
+        run: |
+          docker build -t payout-replay-receiver --target receiver .
+          ./scripts/smoke.sh

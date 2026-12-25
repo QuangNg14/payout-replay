@@ -51,10 +51,11 @@ def run(mode: str) -> None:
         subprocess.run([ctl, "-D", str(data), "-l", str(log), "-w", "-t", "25", "start"],
                        env=env, check=True)
         cmd = ["go", "test", "-tags=integration", "-count=1", "-v", "./..."] if mode == "test" else ["go", "run", "."]
-        if mode == "bench":
-            cmd.append("bench")
+        if mode in ("bench", "drill"):
+            cmd.append(mode)
         subprocess.run(cmd, cwd=Path(__file__).resolve().parents[1],
-                       env={**env, "PAYOUT_PORT": str(port), "PGPASSWORD": password}, check=True)
+                       env={**env, "PAYOUT_PORT": str(port), "PGPASSWORD": password,
+                            "PAYOUT_PG_CTL": ctl, "PAYOUT_PGDATA": str(data)}, check=True)  # for the crash drill
     finally:
         if (data / "postmaster.pid").exists():
             # If shutdown fails, leave this exact directory for inspection instead of deleting a live cluster.
@@ -66,7 +67,7 @@ def run(mode: str) -> None:
 
 if __name__ == "__main__":
     parser = argparse.ArgumentParser(description=__doc__)
-    parser.add_argument("mode", choices=("demo", "test", "bench"))
+    parser.add_argument("mode", choices=("demo", "test", "bench", "drill"))
     try:
         run(parser.parse_args().mode)
     except (subprocess.CalledProcessError, OSError) as exc:

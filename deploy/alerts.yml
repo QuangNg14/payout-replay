@@ -1,0 +1,36 @@
+groups:
+  - name: payout-replay
+    rules:
+      - alert: ReceiverDown
+        expr: up{job="payout-replay"} == 0
+        for: 1m
+        labels: {severity: page}
+        annotations:
+          summary: "{{ $labels.instance }} does not answer. Senders keep retrying, so nothing is lost until they give up."
+      - alert: DeliveriesFail
+        expr: |
+          sum(rate(payout_deliveries_total{outcome=~"busy|failed"}[5m]))
+            / sum(rate(payout_deliveries_total[5m])) > 0.01
+        for: 5m
+        labels: {severity: page}
+        annotations:
+          summary: "{{ $value | humanizePercentage }} of deliveries get a 503. Read the receiver's log; the database is slow or away."
+      - alert: DeadLettersOpen
+        expr: max(payout_dead_letters_open) > 0
+        for: 5m
+        labels: {severity: ticket}
+        annotations:
+          summary: "{{ $value }} refused deliveries reuse an event ID with different content. Run payout-replay deadletters."
+      # A payout counts as ledger-only once serve -bank-lag has passed, so new payouts do not raise this.
+      - alert: PayoutsDisagreeWithBank
+        expr: max by (status) (payout_unreconciled_payouts) > 0
+        for: 1h
+        labels: {severity: ticket}
+        annotations:
+          summary: "{{ $value }} payouts have status {{ $labels.status }}. Run payout-replay reconcile."
+      - alert: LedgerChecksFail
+        expr: up{job="payout-replay"} == 1 unless on (instance) payout_dead_letters_open
+        for: 5m
+        labels: {severity: ticket}
+        annotations:
+          summary: "{{ $labels.instance }} cannot read the ledger, so the dead letter and payout alerts are blind."
