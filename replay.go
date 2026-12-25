@@ -120,7 +120,7 @@ type Outcome struct {
 }
 
 func initialize(ctx context.Context, db *sql.DB, f Fixture) error {
-	if _, err := db.ExecContext(ctx, schemaSQL); err != nil {
+	if _, err := migrate(ctx, db); err != nil {
 		return fmt.Errorf("initialize empty ledger: %w", err)
 	}
 	for _, b := range f.Bank {
@@ -152,18 +152,18 @@ func exercise(ctx context.Context, db *sql.DB, f Fixture, redeliver func(Event) 
 
 func snapshot(ctx context.Context, db *sql.DB, o Outcome) (Outcome, error) {
 	var err error
-	o.Settlements, err = report(ctx, db)
+	o.Settlements, err = report(ctx, db, 0)
 	if err != nil {
 		return o, err
 	}
-	rows, err := db.QueryContext(ctx, `SELECT id,payout,kind,state,cents FROM ledger_events ORDER BY id`)
+	rows, err := db.QueryContext(ctx, `SELECT id,payout,kind,state,cents,settles FROM ledger_events ORDER BY id`)
 	if err != nil {
 		return o, err
 	}
 	defer rows.Close()
 	for rows.Next() {
 		var e Event
-		if err := rows.Scan(&e.ID, &e.Payout, &e.Kind, &e.State, &e.Cents); err != nil {
+		if err := rows.Scan(&e.ID, &e.Payout, &e.Kind, &e.State, &e.Cents, &e.Settles); err != nil {
 			return o, err
 		}
 		o.Events = append(o.Events, e)

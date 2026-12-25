@@ -1,0 +1,57 @@
+# promtool test rules alerts_test.yml
+rule_files: [alerts.yml]
+evaluation_interval: 1m
+tests:
+  - name: a healthy receiver raises nothing
+    interval: 1m
+    input_series:
+      - {series: 'up{job="payout-replay", instance="a"}', values: 1x6000}
+      - {series: 'payout_deliveries_total{outcome="posted", instance="a"}', values: 0+1000x6000}
+      - {series: 'payout_deliveries_total{outcome="busy", instance="a"}', values: 0+5x6000}
+      - {series: 'payout_dead_letters_open{instance="a"}', values: 0x6000}
+      - {series: 'payout_unreconciled_payouts{status="variance", instance="a"}', values: 0x6000}
+      - {series: 'payout_unreconciled_payouts{status="ledger-only", instance="a"}', values: 0x6000}
+    alert_rule_test:
+      - {eval_time: 4d, alertname: ReceiverDown}
+      - {eval_time: 4d, alertname: DeliveriesFail}
+      - {eval_time: 4d, alertname: DeadLettersOpen}
+      - {eval_time: 4d, alertname: PayoutsDisagreeWithBank}
+      - {eval_time: 4d, alertname: LedgerChecksFail}
+  - name: everything is wrong at once
+    interval: 1m
+    input_series:
+      - {series: 'up{job="payout-replay", instance="a"}', values: 0x6000}
+      - {series: 'up{job="payout-replay", instance="b"}', values: 1x6000}
+      - {series: 'payout_deliveries_total{outcome="posted", instance="c"}', values: 0+98x6000}
+      - {series: 'payout_deliveries_total{outcome="failed", instance="c"}', values: 0+2x6000}
+      - {series: 'payout_dead_letters_open{instance="c"}', values: 3x6000}
+      - {series: 'payout_unreconciled_payouts{status="variance", instance="c"}', values: 2x6000}
+      - {series: 'payout_unreconciled_payouts{status="ledger-only", instance="c"}', values: 9x6000}
+    alert_rule_test:
+      - eval_time: 10m
+        alertname: ReceiverDown
+        exp_alerts:
+          - exp_labels: {severity: page, job: payout-replay, instance: a}
+            exp_annotations: {summary: "a does not answer. Senders keep retrying, so nothing is lost until they give up."}
+      - eval_time: 20m
+        alertname: DeliveriesFail
+        exp_alerts:
+          - exp_labels: {severity: page}
+            exp_annotations: {summary: "2% of deliveries get a 503. Read the receiver's log; the database is slow or away."}
+      - eval_time: 10m
+        alertname: DeadLettersOpen
+        exp_alerts:
+          - exp_labels: {severity: ticket}
+            exp_annotations: {summary: "3 refused deliveries reuse an event ID with different content. Run payout-replay deadletters."}
+      - eval_time: 2h
+        alertname: PayoutsDisagreeWithBank
+        exp_alerts:
+          - exp_labels: {severity: ticket, status: variance}
+            exp_annotations: {summary: "2 payouts have status variance. Run payout-replay reconcile."}
+          - exp_labels: {severity: ticket, status: ledger-only}
+            exp_annotations: {summary: "9 payouts have status ledger-only. Run payout-replay reconcile."}
+      - eval_time: 10m
+        alertname: LedgerChecksFail
+        exp_alerts:
+          - exp_labels: {severity: ticket, job: payout-replay, instance: b}
+            exp_annotations: {summary: "b cannot read the ledger, so the dead letter and payout alerts are blind."}

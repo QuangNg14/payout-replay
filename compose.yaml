@@ -1,0 +1,52 @@
+# The receiver, PostgreSQL and Prometheus on one machine, on loopback ports only: events on 8080,
+# Prometheus on 9090. POSTGRES_PASSWORD and WEBHOOK_SECRETS come from the environment or .env.
+# Put a proxy that ends TLS in front of 8080 before anything outside this machine sends to it.
+x-app: &app
+  build: {context: ., target: receiver}
+  image: payout-replay-receiver
+  read_only: true
+  cap_drop: [ALL]
+  security_opt: ["no-new-privileges:true"]
+  environment:
+    DATABASE_URL: postgres://payouts:${POSTGRES_PASSWORD:?set POSTGRES_PASSWORD}@postgres:5432/payouts?sslmode=disable
+    WEBHOOK_SECRETS: ${WEBHOOK_SECRETS:?set WEBHOOK_SECRETS to one or two secrets of 32 or more characters}
+
+services:
+  receiver:
+    <<: *app
+    command: [serve, "-ops-addr=:9000"]
+    restart: unless-stopped
+    stop_grace_period: 25s # serve gives requests in progress 20 seconds
+    ports: ["127.0.0.1:${EVENTS_PORT:-8080}:8080"]
+    depends_on:
+      migrate: {condition: service_completed_successfully}
+  migrate:
+    <<: *app
+    command: [migrate]
+    depends_on:
+      postgres: {condition: service_healthy}
+  postgres:
+    image: postgres:16-alpine
+    restart: unless-stopped
+    environment:
+      POSTGRES_USER: payouts
+      POSTGRES_DB: payouts
+      POSTGRES_PASSWORD: ${POSTGRES_PASSWORD:?set POSTGRES_PASSWORD}
+    volumes: ["postgres:/var/lib/postgresql/data"]
+    healthcheck:
+      # Over TCP, because the image also starts a socket-only server while it initializes.
+      test: [CMD, pg_isready, -h, 127.0.0.1, -U, payouts]
+      interval: 2s
+      retries: 30
+  prometheus:
+    image: prom/prometheus:v3.17.0
+    restart: unless-stopped
+    volumes:
+      - ./deploy/prometheus.yml:/etc/prometheus/prometheus.yml:ro
+      - ./deploy/alerts.yml:/etc/prometheus/alerts.yml:ro
+      - prometheus:/prometheus
+    ports: ["127.0.0.1:${PROMETHEUS_PORT:-9090}:9090"]
+
+volumes:
+  postgres:
+  prometheus:
