@@ -7,6 +7,12 @@ Receives payout events over HTTP, posts each one to an append-only PostgreSQL le
 - `redeliver` and `deadletters` are for the person who has to find out what went wrong.
 - A [crash drill](#crash-drill) kills the receiver and crashes PostgreSQL while events arrive, then checks every row.
 
+## Try it in the browser
+
+[![Open in GitHub Codespaces](https://github.com/codespaces/badge.svg)](https://codespaces.new/QuangNg14/payout-replay?quickstart=1)
+
+It starts the receiver, PostgreSQL and Prometheus on your own free GitHub allowance, in a few minutes. Then `.devcontainer/tour.sh` sends an event twice, changes it, and shows the $2 that the bank and the ledger disagree on. Delete the codespace afterwards.
+
 ## Run it on your data
 
 With Docker, this starts the receiver, PostgreSQL with a volume, and Prometheus with alert rules:

@@ -1,0 +1,14 @@
+// "Open in Codespaces" starts the receiver, PostgreSQL and Prometheus. .github/workflows/codespaces.yml tests it.
+{
+  "name": "Payout Replay",
+  "image": "mcr.microsoft.com/devcontainers/base:ubuntu-24.04",
+  "features": { "ghcr.io/devcontainers/features/docker-in-docker:4": {} },
+  "postCreateCommand": ".devcontainer/start.sh",
+  "postAttachCommand": "cat .devcontainer/welcome.txt",
+  "forwardPorts": [8080, 9090],
+  "portsAttributes": {
+    "8080": { "label": "Receiver", "onAutoForward": "silent" },
+    "9090": { "label": "Prometheus", "onAutoForward": "silent" }
+  },
+  "otherPortsAttributes": { "onAutoForward": "ignore" }
+}
