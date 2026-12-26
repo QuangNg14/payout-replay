@@ -1,0 +1,31 @@
+# "Open in Codespaces" has to work for a stranger on the first try, so this starts the same dev container and uses it.
+name: codespaces
+on:
+  push:
+    branches: [main]
+    paths: &paths [".devcontainer/**", .github/workflows/codespaces.yml, compose.yaml, Dockerfile, "deploy/**"]
+  pull_request:
+    paths: *paths
+  workflow_dispatch:
+permissions:
+  contents: read
+concurrency:
+  group: codespaces-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  start:
+    runs-on: ubuntu-latest
+    timeout-minutes: 20
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+      - name: Start it
+        run: npx --yes @devcontainers/cli@0.93.0 up --workspace-folder .
+      - name: Take the tour, and run the demo
+        run: |
+          npx --yes @devcontainers/cli@0.93.0 exec --workspace-folder . bash -euc '
+            .devcontainer/tour.sh | tee /tmp/tour
+            grep -q "\$97.00  \$95.00  \$2.00" /tmp/tour
+            grep -q "cents is 9000, the ledger has 10000" /tmp/tour
+            docker run --rm payout-replay
+          '

@@ -1,0 +1,8 @@
+
+Payout Replay is running. The receiver takes events on port 8080, and Prometheus is on 9090 (PORTS tab).
+
+  .devcontainer/tour.sh                   send an event twice, change it, and reconcile with the bank (a few seconds)
+  docker run --rm payout-replay           two workers race for one refund, and a $2 difference stays visible
+  docker run --rm payout-replay drill     kill the receiver and the database under load, then check every row
+                                          (100,000 events, a minute or more)
+
