@@ -14,7 +14,7 @@ ENTRYPOINT ["/payout-replay"]
 CMD ["serve", "-ops-addr=:9000"]
 
 # The default image runs the demo, tests, drill or benchmark with the PostgreSQL version they were written against.
-FROM postgres:16-bookworm
+FROM postgres:19-bookworm
 RUN apt-get update && apt-get install -y --no-install-recommends python3 && rm -rf /var/lib/apt/lists/*
 COPY --from=go /usr/local/go /usr/local/go
 COPY --from=go --chown=postgres /go /go
